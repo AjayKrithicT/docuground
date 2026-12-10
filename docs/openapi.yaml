@@ -1,0 +1,612 @@
+openapi: 3.0.3
+info:
+  title: DocuGround API
+  version: 1.0.0
+  description: >
+    Multi-tenant RAG document intelligence API supporting coordinate-based PDF table
+    extraction, atomic document versioning, hybrid vector+lexical retrieval, verifiable
+    page citations, and indirect prompt-injection defense.
+
+servers:
+  - url: http://localhost:3000/api
+    description: Next.js Same-Origin Proxy (Browser Entrypoint)
+  - url: http://localhost:4000/api
+    description: Express Backend Direct (Local / Internal Network)
+
+tags:
+  - name: Health
+    description: Service and database readiness checks
+  - name: Auth
+    description: Self-service registration, session login, and logout
+  - name: Documents
+    description: Document upload, atomic version updates, listing, and hard deletion
+  - name: Chat
+    description: Grounded natural-language Q&A with verifiable source citations
+
+security:
+  - cookieAuth: []
+
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Check API and PostgreSQL readiness
+      security: []
+      responses:
+        "200":
+          description: Service and database are healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [status, database, timestamp]
+                    properties:
+                      status:
+                        type: string
+                        example: ok
+                      database:
+                        type: string
+                        example: connected
+                      timestamp:
+                        type: string
+                        format: date-time
+        "503":
+          description: Database unreachable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Register a new user account and issue HttpOnly session cookie
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuthCredentialsRequest"
+      responses:
+        "201":
+          description: User registered and authenticated
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+                example: docuground_token=<jwt>; Path=/; HttpOnly; SameSite=Lax
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/UserDto"
+        "400":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Email already registered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Authenticate existing user and issue HttpOnly session cookie
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuthCredentialsRequest"
+      responses:
+        "200":
+          description: Authenticated successfully
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+                example: docuground_token=<jwt>; Path=/; HttpOnly; SameSite=Lax
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/UserDto"
+        "401":
+          description: Invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Clear active session cookie
+      responses:
+        "204":
+          description: Logged out
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Return currently authenticated user profile
+      responses:
+        "200":
+          description: Active user session
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/UserDto"
+        "401":
+          description: Unauthenticated or expired session
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /documents:
+    get:
+      tags: [Documents]
+      summary: List all active documents belonging to the authenticated user
+      responses:
+        "200":
+          description: User-scoped active document list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/DocumentSummaryDto"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+    post:
+      tags: [Documents]
+      summary: Upload a document (auto-increments version atomically if normalized filename exists)
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: PDF (.pdf), Markdown (.md), or plain text (.txt) up to 25 MB
+      responses:
+        "201":
+          description: Document parsed, chunked, embedded, and activated atomically
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/DocumentSummaryDto"
+        "400":
+          description: Unsupported file type or invalid multipart payload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: File exceeds maximum size limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Unprocessable document (e.g., scanned image-only PDF without selectable text)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Upstream embedding API rate limit exhausted after retries
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /documents/{documentId}/versions:
+    get:
+      tags: [Documents]
+      summary: List version history for a user-owned document
+      parameters:
+        - $ref: "#/components/parameters/DocumentIdParam"
+      responses:
+        "200":
+          description: Ordered version history
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/DocumentVersionDto"
+        "404":
+          description: Document not found for authenticated user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+    post:
+      tags: [Documents]
+      summary: Explicitly upload a newer version for an existing document with atomic cutover
+      parameters:
+        - $ref: "#/components/parameters/DocumentIdParam"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        "201":
+          description: New version embedded and promoted to active_version_id
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/DocumentSummaryDto"
+        "404":
+          description: Document not found for authenticated user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Unprocessable document content
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /documents/{documentId}:
+    delete:
+      tags: [Documents]
+      summary: Permanently delete a document, all versions, and all derived chunks/embeddings
+      parameters:
+        - $ref: "#/components/parameters/DocumentIdParam"
+      responses:
+        "204":
+          description: Document and all derived data permanently deleted
+        "404":
+          description: Document not found for authenticated user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /chat/messages:
+    get:
+      tags: [Chat]
+      summary: Retrieve persisted chat history with verified citations for the authenticated user
+      responses:
+        "200":
+          description: Chronological list of chat messages
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ChatMessageDto"
+
+    post:
+      tags: [Chat]
+      summary: Ask a natural-language question grounded in the user's active documents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AskQuestionRequest"
+      responses:
+        "200":
+          description: Grounded answer with verified source citations (or explicit abstention)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/ChatMessageDto"
+        "400":
+          description: Invalid question payload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Upstream generation API rate limit exhausted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+    delete:
+      tags: [Chat]
+      summary: Clear all chat messages for the authenticated user
+      responses:
+        "204":
+          description: Chat history cleared
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: docuground_token
+
+  parameters:
+    DocumentIdParam:
+      name: documentId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  schemas:
+    AuditMetadata:
+      type: object
+      required: [createdBy, createdAt, modifiedBy, modifiedAt, isActive]
+      properties:
+        createdBy:
+          type: string
+          format: uuid
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        modifiedBy:
+          type: string
+          format: uuid
+          nullable: true
+        modifiedAt:
+          type: string
+          format: date-time
+        isActive:
+          type: boolean
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              example: SCANNED_PDF_UNSUPPORTED
+            message:
+              type: string
+              example: No selectable text layer found; scanned image PDFs require OCR.
+
+    AuthCredentialsRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          example: engineer@example.com
+        password:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 128
+
+    UserDto:
+      allOf:
+        - type: object
+          required: [id, email]
+          properties:
+            id:
+              type: string
+              format: uuid
+            email:
+              type: string
+              format: email
+        - $ref: "#/components/schemas/AuditMetadata"
+
+    DocumentSummaryDto:
+      allOf:
+        - type: object
+          required:
+            - id
+            - title
+            - logicalKey
+            - activeVersionId
+            - versionNumber
+            - originalFilename
+            - mimeType
+            - fileSizeBytes
+            - pageCount
+            - chunkCount
+            - status
+          properties:
+            id:
+              type: string
+              format: uuid
+            title:
+              type: string
+            logicalKey:
+              type: string
+            activeVersionId:
+              type: string
+              format: uuid
+            versionNumber:
+              type: integer
+              example: 2
+            originalFilename:
+              type: string
+              example: Q4_Financial_Report.pdf
+            mimeType:
+              type: string
+              example: application/pdf
+            fileSizeBytes:
+              type: integer
+              format: int64
+            pageCount:
+              type: integer
+            chunkCount:
+              type: integer
+            status:
+              type: string
+              enum: [PROCESSING, READY, FAILED]
+        - $ref: "#/components/schemas/AuditMetadata"
+
+    DocumentVersionDto:
+      allOf:
+        - type: object
+          required:
+            - id
+            - documentId
+            - versionNumber
+            - originalFilename
+            - status
+          properties:
+            id:
+              type: string
+              format: uuid
+            documentId:
+              type: string
+              format: uuid
+            versionNumber:
+              type: integer
+            originalFilename:
+              type: string
+            status:
+              type: string
+              enum: [PROCESSING, READY, FAILED]
+            errorMessage:
+              type: string
+              nullable: true
+            pageCount:
+              type: integer
+              nullable: true
+            processedAt:
+              type: string
+              format: date-time
+              nullable: true
+        - $ref: "#/components/schemas/AuditMetadata"
+
+    AskQuestionRequest:
+      type: object
+      required: [question]
+      properties:
+        question:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          example: What is the SLA uptime commitment in Tier 2?
+        documentIds:
+          type: array
+          description: Optional list of active document UUIDs to scope retrieval
+          items:
+            type: string
+            format: uuid
+
+    CitationDto:
+      type: object
+      required:
+        - chunkId
+        - documentId
+        - documentTitle
+        - versionNumber
+        - pageNumber
+        - chunkType
+        - quote
+      properties:
+        chunkId:
+          type: string
+          format: uuid
+        documentId:
+          type: string
+          format: uuid
+        documentTitle:
+          type: string
+        versionNumber:
+          type: integer
+        pageNumber:
+          type: integer
+        sectionHeading:
+          type: string
+          nullable: true
+        chunkType:
+          type: string
+          enum: [TEXT, TABLE]
+        quote:
+          type: string
+
+    ChatMessageDto:
+      allOf:
+        - type: object
+          required: [id, role, content, citations, abstained]
+          properties:
+            id:
+              type: string
+              format: uuid
+            role:
+              type: string
+              enum: [user, assistant]
+            content:
+              type: string
+            citations:
+              type: array
+              items:
+                $ref: "#/components/schemas/CitationDto"
+            abstained:
+              type: boolean
+        - $ref: "#/components/schemas/AuditMetadata"
