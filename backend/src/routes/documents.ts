@@ -26,13 +26,13 @@ const documentIdParamsSchema = z.object({
 
 type DocumentIdParams = z.infer<typeof documentIdParamsSchema>;
 
-function createUploadMiddleware(): multer.Multer {
-  fs.mkdirSync(env.UPLOAD_DIR, { recursive: true });
+function createUploadMiddleware(uploadDir: string): multer.Multer {
+  fs.mkdirSync(uploadDir, { recursive: true });
 
   const storage = multer.diskStorage({
     destination: (_req, _file, cb) => {
-      fs.mkdirSync(env.UPLOAD_DIR, { recursive: true });
-      cb(null, env.UPLOAD_DIR);
+      fs.mkdirSync(uploadDir, { recursive: true });
+      cb(null, uploadDir);
     },
     filename: (_req, file, cb) => {
       const ext = path.extname(file.originalname).toLowerCase();
@@ -58,9 +58,10 @@ function getAuthenticatedUserId(req: Request): string {
 
 export function createDocumentsRouter(
   embeddingProvider: EmbeddingProvider = new GeminiEmbeddingProvider(),
+  uploadDir: string = env.UPLOAD_DIR,
 ): Router {
   const router = Router();
-  const upload = createUploadMiddleware();
+  const upload = createUploadMiddleware(uploadDir);
 
   router.use(requireAuth);
 

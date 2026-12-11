@@ -16,6 +16,7 @@ import type { ApiErrorResponse } from './types/api';
 export interface AppDependencies {
   embeddingProvider?: EmbeddingProvider;
   llmProvider?: LLMProvider;
+  uploadDir?: string;
 }
 
 export function createApp(deps: AppDependencies = {}): Express {
@@ -32,7 +33,7 @@ export function createApp(deps: AppDependencies = {}): Express {
 
   app.use('/api/health', healthRouter);
   app.use('/api/auth', authRouter);
-  app.use('/api/documents', createDocumentsRouter(deps.embeddingProvider));
+  app.use('/api/documents', createDocumentsRouter(deps.embeddingProvider, deps.uploadDir));
   app.use(
     '/api/chat',
     createChatRouter({
