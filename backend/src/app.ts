@@ -1,13 +1,21 @@
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
+import { MulterError } from 'multer';
 import { env } from './config/env';
 import { ERROR_CODES, ERROR_MESSAGES } from './constants/errors';
+import { AppError } from './errors/AppError';
+import type { EmbeddingProvider } from './interfaces/embeddingProvider';
 import { authRouter } from './routes/auth';
+import { createDocumentsRouter } from './routes/documents';
 import { healthRouter } from './routes/health';
 import type { ApiErrorResponse } from './types/api';
 
-export function createApp(): Express {
+export interface AppDependencies {
+  embeddingProvider?: EmbeddingProvider;
+}
+
+export function createApp(deps: AppDependencies = {}): Express {
   const app = express();
 
   app.use(
@@ -21,6 +29,7 @@ export function createApp(): Express {
 
   app.use('/api/health', healthRouter);
   app.use('/api/auth', authRouter);
+  app.use('/api/documents', createDocumentsRouter(deps.embeddingProvider));
 
   app.use((_req: Request, res: Response<ApiErrorResponse>) => {
     res.status(404).json({
@@ -32,6 +41,35 @@ export function createApp(): Express {
   });
 
   app.use((err: unknown, _req: Request, res: Response<ApiErrorResponse>, _next: NextFunction) => {
+    if (err instanceof AppError) {
+      res.status(err.statusCode).json({
+        error: {
+          code: err.code,
+          message: err.message,
+        },
+      });
+      return;
+    }
+
+    if (err instanceof MulterError) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        res.status(413).json({
+          error: {
+            code: ERROR_CODES.FILE_TOO_LARGE,
+            message: ERROR_MESSAGES.FILE_TOO_LARGE,
+          },
+        });
+        return;
+      }
+      res.status(400).json({
+        error: {
+          code: ERROR_CODES.VALIDATION_ERROR,
+          message: err.message,
+        },
+      });
+      return;
+    }
+
     if (err instanceof SyntaxError && 'status' in err && (err as { status?: unknown }).status === 400) {
       res.status(400).json({
         error: {
