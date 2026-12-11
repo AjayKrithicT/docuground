@@ -6,13 +6,16 @@ import { env } from './config/env';
 import { ERROR_CODES, ERROR_MESSAGES } from './constants/errors';
 import { AppError } from './errors/AppError';
 import type { EmbeddingProvider } from './interfaces/embeddingProvider';
+import type { LLMProvider } from './interfaces/llmProvider';
 import { authRouter } from './routes/auth';
+import { createChatRouter } from './routes/chat';
 import { createDocumentsRouter } from './routes/documents';
 import { healthRouter } from './routes/health';
 import type { ApiErrorResponse } from './types/api';
 
 export interface AppDependencies {
   embeddingProvider?: EmbeddingProvider;
+  llmProvider?: LLMProvider;
 }
 
 export function createApp(deps: AppDependencies = {}): Express {
@@ -30,6 +33,13 @@ export function createApp(deps: AppDependencies = {}): Express {
   app.use('/api/health', healthRouter);
   app.use('/api/auth', authRouter);
   app.use('/api/documents', createDocumentsRouter(deps.embeddingProvider));
+  app.use(
+    '/api/chat',
+    createChatRouter({
+      embeddingProvider: deps.embeddingProvider,
+      llmProvider: deps.llmProvider,
+    }),
+  );
 
   app.use((_req: Request, res: Response<ApiErrorResponse>) => {
     res.status(404).json({
