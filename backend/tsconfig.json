@@ -4,6 +4,11 @@
     "module": "commonjs",
     "moduleResolution": "node",
     "lib": ["ES2022"],
+    "baseUrl": ".",
+    "paths": {
+      "unpdf": ["./node_modules/unpdf/dist/index.d.mts"],
+      "unpdf/pdfjs": ["./node_modules/unpdf/dist/pdfjs.d.mts"]
+    },
     "outDir": "dist",
     "rootDir": "src",
     "strict": true,
