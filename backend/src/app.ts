@@ -3,6 +3,7 @@ import cors from 'cors';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { env } from './config/env';
 import { ERROR_CODES, ERROR_MESSAGES } from './constants/errors';
+import { authRouter } from './routes/auth';
 import { healthRouter } from './routes/health';
 import type { ApiErrorResponse } from './types/api';
 
@@ -19,6 +20,7 @@ export function createApp(): Express {
   app.use(cookieParser());
 
   app.use('/api/health', healthRouter);
+  app.use('/api/auth', authRouter);
 
   app.use((_req: Request, res: Response<ApiErrorResponse>) => {
     res.status(404).json({
@@ -30,6 +32,16 @@ export function createApp(): Express {
   });
 
   app.use((err: unknown, _req: Request, res: Response<ApiErrorResponse>, _next: NextFunction) => {
+    if (err instanceof SyntaxError && 'status' in err && (err as { status?: unknown }).status === 400) {
+      res.status(400).json({
+        error: {
+          code: ERROR_CODES.VALIDATION_ERROR,
+          message: ERROR_MESSAGES.INVALID_JSON,
+        },
+      });
+      return;
+    }
+
     const message = err instanceof Error ? err.message : 'Unhandled error';
     console.error('Unhandled Express error:', message);
     res.status(500).json({
