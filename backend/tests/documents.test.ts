@@ -3,9 +3,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { createApp } from '../src/app';
-import { env } from '../src/config/env';
 import { AUTH_COOKIE_NAME } from '../src/constants/auth';
 import { ERROR_CODES } from '../src/constants/errors';
 import { EMBEDDING_DIMENSIONS } from '../src/constants/ingestion';
@@ -61,6 +62,7 @@ describe('Document Ingestion, Atomic Versioning & Hard Delete Integration Tests'
   const createdUserIds: string[] = [];
 
   const testRunId = randomUUID().slice(0, 8);
+  const isolatedUploadDir = path.join(os.tmpdir(), `docuground-docs-test-${testRunId}`);
   let userACookie = '';
   let userAId = '';
   let userBCookie = '';
@@ -70,7 +72,10 @@ describe('Document Ingestion, Atomic Versioning & Hard Delete Integration Tests'
   let v2Id = '';
 
   before(async () => {
-    const app = createApp({ embeddingProvider: new StubEmbeddingProvider() });
+    const app = createApp({
+      embeddingProvider: new StubEmbeddingProvider(),
+      uploadDir: isolatedUploadDir,
+    });
     await new Promise<void>((resolve) => {
       server = app.listen(0, '127.0.0.1', () => {
         const addr = server.address() as AddressInfo;
@@ -112,6 +117,7 @@ describe('Document Ingestion, Atomic Versioning & Hard Delete Integration Tests'
       if (createdUserIds.length > 0) {
         await pool.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [createdUserIds]);
       }
+      await fs.rm(isolatedUploadDir, { recursive: true, force: true });
     } finally {
       await new Promise<void>((resolve, reject) => {
         server.close((err) => {
@@ -134,7 +140,7 @@ describe('Document Ingestion, Atomic Versioning & Hard Delete Integration Tests'
       ],
     ]);
 
-    const filesBefore = await fs.readdir(env.UPLOAD_DIR).catch(() => []);
+    const filesBefore = await fs.readdir(isolatedUploadDir).catch(() => []);
 
     const response = await fetch(`${baseUrl}/api/documents`, {
       method: 'POST',
@@ -154,7 +160,7 @@ describe('Document Ingestion, Atomic Versioning & Hard Delete Integration Tests'
     policyDocId = body.data.id;
     v1Id = body.data.activeVersionId;
 
-    const filesAfter = await fs.readdir(env.UPLOAD_DIR).catch(() => []);
+    const filesAfter = await fs.readdir(isolatedUploadDir).catch(() => []);
     assert.equal(filesAfter.length, filesBefore.length);
   });
 
