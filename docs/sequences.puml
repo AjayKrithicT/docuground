@@ -1,0 +1,115 @@
+@startuml DocuGround_Ingestion_Sequence
+title Flow 1: Table-Aware Document Ingestion & Atomic Version Cutover (v1 -> v2)
+autonumber
+
+actor User
+participant "Next.js Proxy\n(/api/documents)" as Proxy
+participant "Express API\n(DocumentController)" as API
+participant "Coordinate PDF\nParser & Chunker" as Parser
+participant "Google AI Studio\n(gemini-embedding-001)" as EmbedAPI
+database "PostgreSQL 16\n+ pgvector" as DB
+
+User -> Proxy : POST /api/documents (multipart file + HttpOnly cookie)
+Proxy -> API : Forward multipart stream + Cookie
+API -> API : Verify JWT -> extract userId\nValidate magic bytes (%PDF- / UTF-8) & SHA-256\nWrite temp file to UPLOAD_DIR
+
+API -> DB : Lookup/Upsert logical document by (user_id, logical_key)\nInsert document_versions (v2, status='PROCESSING', created_by=userId)\n[documents.active_version_id still points to v1]
+DB --> API : documentId, versionId (v2)
+
+API -> Parser : Extract glyph X/Y coordinates per page
+alt Scanned / Image-only PDF (< 30 chars/page)
+  Parser --> API : Throw SCANNED_PDF_UNSUPPORTED
+  API -> DB : UPDATE document_versions SET status='FAILED', is_active=FALSE, modified_by=userId
+  API -> API : finally { unlink temp file }
+  API --> Proxy : 422 Unprocessable Entity (v1 remains live & searchable)
+  Proxy --> User : Display actionable OCR-required error
+else Selectable text & tables extracted
+  Parser --> API : Ordered PageBlocks (TEXT + GFM TABLE with repeated headers)
+  loop Batches of 16 chunks (exponential backoff on HTTP 429)
+    API -> EmbedAPI : batchEmbedContents(taskType=RETRIEVAL_DOCUMENT, dim=768)
+    EmbedAPI --> API : Raw 768-d vectors
+    API -> API : L2-normalize vectors in TypeScript
+  end
+
+  group Single Atomic PostgreSQL Transaction (BEGIN ... COMMIT)
+    API -> DB : INSERT INTO document_chunks (v2 chunks + vectors + tsvector, created_by=userId)
+    API -> DB : UPDATE document_versions SET status='READY', processed_at=NOW(), modified_by=userId WHERE id=v2
+    API -> DB : UPDATE document_versions SET is_active=FALSE, modified_by=userId WHERE document_id=docId AND id!=v2
+    API -> DB : UPDATE documents SET active_version_id=v2, modified_by=userId WHERE id=docId
+    API -> DB : DELETE FROM document_chunks WHERE document_id=docId AND version_id!=v2
+  end
+
+  API -> API : finally { unlink temp file }
+  API --> Proxy : 201 Created (DocumentSummaryDto v2)
+  Proxy --> User : Render updated document card (v2)
+end
+@enduml
+
+@startuml DocuGround_RAG_Query_Sequence
+title Flow 2: Tenant-Isolated Hybrid RRF Retrieval, Injection Defense & Citation Verification
+autonumber
+
+actor User
+participant "Next.js Proxy\n(/api/chat/messages)" as Proxy
+participant "Express API\n(ChatController)" as API
+participant "Google AI Studio\n(Embed + 3.8-Flash)" as Gemini
+database "PostgreSQL 16\n+ pgvector" as DB
+
+User -> Proxy : POST /api/chat/messages { question, documentIds? }
+Proxy -> API : Forward JSON + Cookie
+API -> API : Verify JWT -> extract userId\nValidate request body with Zod
+
+API -> DB : INSERT user message into chat_messages (user_id=userId, created_by=userId)
+API -> Gemini : embedContent(question, taskType=RETRIEVAL_QUERY, dim=768)
+Gemini --> API : Query vector -> L2-normalize
+
+API -> DB : Pre-filtered Hybrid Search:\nWHERE c.user_id=$1 AND d.active_version_id=c.version_id AND c.is_active=TRUE\nTop-20 Cosine (<=>) + Top-20 Lexical (ts_rank_cd) merged via RRF (k=60)
+DB --> API : Top-6 candidate chunks + maxCosineSimilarity
+
+alt Lexical matches == 0 AND maxCosineSimilarity < 0.48
+  API -> DB : INSERT abstention assistant message (abstained=true, citations=[])
+  API --> Proxy : 200 OK ("Your uploaded documents do not contain information to answer this.")
+  Proxy --> User : Render abstention notice
+else Candidates pass relevance floor
+  API -> API : Escape XML closing tags & control chars in chunk text\nWrap chunks inside <untrusted_document_context>
+  API -> Gemini : generateContent(gemini-3.8-flash [fallback: 3.5-flash-lite],\ntemp=0.0, tools=none, responseSchema=JSON)
+  Gemini --> API : Raw JSON { answerable, answer, citations: [{ chunkId, quote }] }
+
+  API -> API : Validate JSON with Zod\nFilter citations against exact retrieved chunkId Set\nHydrate trusted documentTitle, versionNumber, pageNumber from DB
+  opt answerable == true AND verifiedCitations.length == 0
+    API -> API : Downgrade response to explicit abstention
+  end
+
+  API -> DB : INSERT verified assistant message into chat_messages (created_by=userId)
+  API --> Proxy : 200 OK (ChatMessageDto with verified citations)
+  Proxy --> User : Render sanitized Markdown + clickable page citations
+end
+@enduml
+
+@startuml DocuGround_Hard_Delete_Sequence
+title Flow 3: Tenant-Scoped Cascading Hard Deletion
+autonumber
+
+actor User
+participant "Next.js Proxy\n(/api/documents/:id)" as Proxy
+participant "Express API\n(DocumentController)" as API
+database "PostgreSQL 16\n+ pgvector" as DB
+
+User -> Proxy : DELETE /api/documents/{documentId}
+Proxy -> API : Forward DELETE + HttpOnly Cookie
+API -> API : Verify JWT -> extract userId\nValidate documentId UUID via Zod
+
+group Single Atomic PostgreSQL Transaction (BEGIN ... COMMIT)
+  API -> DB : DELETE FROM documents WHERE id=$1 AND user_id=$2 RETURNING id
+  alt Row count == 0 (missing or owned by another user)
+    DB --> API : 0 rows affected
+    API --> Proxy : 404 Not Found
+    Proxy --> User : Show not-found error
+  else Row deleted
+    DB -> DB : ON DELETE CASCADE -> purge document_versions\nON DELETE CASCADE -> purge document_chunks (vectors + tsvector)
+    DB --> API : Deleted documentId
+    API --> Proxy : 204 No Content
+    Proxy --> User : Remove document from sidebar & clear scope filter
+  end
+end
+@enduml

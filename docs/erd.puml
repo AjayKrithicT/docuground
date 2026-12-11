@@ -1,0 +1,107 @@
+@startuml DocuGround_ERD
+hide circle
+skinparam linetype ortho
+skinparam roundcorner 6
+skinparam class {
+  BackgroundColor #F8FAFC
+  BorderColor #334155
+  ArrowColor #475569
+}
+
+entity "users" as users {
+  * **id** : UUID <<PK>>
+  --
+  * email : TEXT <<UK>>
+  * password_hash : TEXT
+  --
+    created_by : UUID <<FK>>
+  * created_at : TIMESTAMPTZ
+    modified_by : UUID <<FK>>
+  * modified_at : TIMESTAMPTZ
+  * is_active : BOOLEAN
+}
+
+entity "documents" as documents {
+  * **id** : UUID <<PK>>
+  --
+  * user_id : UUID <<FK, UK1>>
+  * title : TEXT
+  * logical_key : TEXT <<UK1>>
+    active_version_id : UUID <<FK>>
+  --
+    created_by : UUID <<FK>>
+  * created_at : TIMESTAMPTZ
+    modified_by : UUID <<FK>>
+  * modified_at : TIMESTAMPTZ
+  * is_active : BOOLEAN
+}
+
+entity "document_versions" as versions {
+  * **id** : UUID <<PK>>
+  --
+  * document_id : UUID <<FK, UK1>>
+  * user_id : UUID <<FK>>
+  * version_number : INT <<UK1>>
+  * original_filename : TEXT
+  * mime_type : TEXT
+  * file_size_bytes : BIGINT
+  * content_sha256 : TEXT
+  * status : TEXT
+    error_message : TEXT
+    page_count : INT
+    processed_at : TIMESTAMPTZ
+  --
+    created_by : UUID <<FK>>
+  * created_at : TIMESTAMPTZ
+    modified_by : UUID <<FK>>
+  * modified_at : TIMESTAMPTZ
+  * is_active : BOOLEAN
+}
+
+entity "document_chunks" as chunks {
+  * **id** : UUID <<PK>>
+  --
+  * document_id : UUID <<FK>>
+  * version_id : UUID <<FK, UK1>>
+  * user_id : UUID <<FK>>
+  * chunk_index : INT <<UK1>>
+  * page_number : INT
+    section_heading : TEXT
+  * chunk_type : TEXT
+  * content : TEXT
+  * token_count : INT
+  * embedding : VECTOR(768)
+  * search_tsv : TSVECTOR
+  --
+    created_by : UUID <<FK>>
+  * created_at : TIMESTAMPTZ
+    modified_by : UUID <<FK>>
+  * modified_at : TIMESTAMPTZ
+  * is_active : BOOLEAN
+}
+
+entity "chat_messages" as messages {
+  * **id** : UUID <<PK>>
+  --
+  * user_id : UUID <<FK>>
+  * role : TEXT
+  * content : TEXT
+  * citations : JSONB
+  --
+    created_by : UUID <<FK>>
+  * created_at : TIMESTAMPTZ
+    modified_by : UUID <<FK>>
+  * modified_at : TIMESTAMPTZ
+  * is_active : BOOLEAN
+}
+
+users ||--o{ documents : "owns"
+users ||--o{ versions : "uploads"
+users ||--o{ chunks : "tenant scope"
+users ||--o{ messages : "authors"
+
+documents ||--|{ versions : "has versions"
+documents |o--o| versions : "active_version_id"
+documents ||--o{ chunks : "cascades delete"
+versions ||--o{ chunks : "indexed into"
+@enduml
