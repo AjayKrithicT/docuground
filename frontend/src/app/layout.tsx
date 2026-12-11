@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'DocuGround',
+  title: 'DocuGround — Grounded Document Intelligence',
   description: 'Multi-tenant AI document intelligence platform with verifiable source citations',
 };
 
