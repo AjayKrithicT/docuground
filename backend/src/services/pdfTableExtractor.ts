@@ -390,8 +390,8 @@ export async function parsePdfBuffer(buffer: Buffer): Promise<ParsedDocument> {
     };
   } finally {
     await proxy.cleanup();
-    if ('destroy' in proxy && typeof proxy.destroy === 'function') {
-      await (proxy.destroy as () => Promise<void>)();
+    if (typeof proxy.destroy === 'function') {
+      await proxy.destroy();
     }
   }
 }
