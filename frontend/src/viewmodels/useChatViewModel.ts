@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { toast } from 'sonner';
 import { UI_COPY } from '@/constants/uiConstants';
 import { ApiClientError, apiClient } from '@/services/apiClient';
 import type { ChatMessageDto, CitationDto } from '@/types/api';
@@ -46,7 +47,9 @@ export function useChatViewModel(isAuthenticated: boolean): ChatViewModel {
       const history = await apiClient.listChatMessages();
       setMessages(history);
     } catch (err: unknown) {
-      setError(extractErrorMessage(err));
+      const message = extractErrorMessage(err);
+      setError(message);
+      toast.error(message);
     } finally {
       setIsLoadingHistory(false);
     }
@@ -101,8 +104,10 @@ export function useChatViewModel(isAuthenticated: boolean): ChatViewModel {
         }
         return true;
       } catch (err: unknown) {
+        const message = extractErrorMessage(err);
         setMessages((prev) => prev.filter((msg) => msg.id !== optimisticId));
-        setError(extractErrorMessage(err));
+        setError(message);
+        toast.error(message);
         return false;
       } finally {
         setIsSending(false);
@@ -118,8 +123,11 @@ export function useChatViewModel(isAuthenticated: boolean): ChatViewModel {
       await apiClient.clearChatMessages();
       setMessages([]);
       setSelectedCitation(null);
+      toast.success(UI_COPY.TOASTS.CHAT_CLEARED);
     } catch (err: unknown) {
-      setError(extractErrorMessage(err));
+      const message = extractErrorMessage(err);
+      setError(message);
+      toast.error(message);
     } finally {
       setIsClearing(false);
     }

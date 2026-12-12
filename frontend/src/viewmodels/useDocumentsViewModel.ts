@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { toast } from 'sonner';
 import { FILE_UPLOAD_CONSTRAINTS, UI_COPY } from '@/constants/uiConstants';
 import { ApiClientError, apiClient } from '@/services/apiClient';
 import type { DocumentSummaryDto } from '@/types/api';
@@ -69,7 +70,9 @@ export function useDocumentsViewModel(isAuthenticated: boolean): DocumentsViewMo
       const activeIds = new Set(items.map((doc) => doc.id));
       setSelectedDocumentIds((prev) => prev.filter((id) => activeIds.has(id)));
     } catch (err: unknown) {
-      setError(extractErrorMessage(err));
+      const message = extractErrorMessage(err);
+      setError(message);
+      toast.error(message);
     } finally {
       setIsLoading(false);
     }
@@ -91,6 +94,7 @@ export function useDocumentsViewModel(isAuthenticated: boolean): DocumentsViewMo
     if (validationError) {
       setError(validationError);
       setStatusNotice(null);
+      toast.error(validationError);
       return;
     }
 
@@ -103,9 +107,13 @@ export function useDocumentsViewModel(isAuthenticated: boolean): DocumentsViewMo
         const withoutExisting = prev.filter((doc) => doc.id !== saved.id);
         return [saved, ...withoutExisting];
       });
-      setStatusNotice(`Indexed "${saved.title}" (v${saved.versionNumber}, ${saved.chunkCount} chunks).`);
+      const successMsg = `Indexed "${saved.title}" (v${saved.versionNumber}, ${saved.chunkCount} chunks).`;
+      setStatusNotice(successMsg);
+      toast.success(successMsg);
     } catch (err: unknown) {
-      setError(extractErrorMessage(err));
+      const message = extractErrorMessage(err);
+      setError(message);
+      toast.error(message);
     } finally {
       setIsUploading(false);
     }
@@ -116,6 +124,7 @@ export function useDocumentsViewModel(isAuthenticated: boolean): DocumentsViewMo
     if (validationError) {
       setError(validationError);
       setStatusNotice(null);
+      toast.error(validationError);
       return;
     }
 
@@ -128,11 +137,13 @@ export function useDocumentsViewModel(isAuthenticated: boolean): DocumentsViewMo
         const withoutOld = prev.filter((doc) => doc.id !== updated.id);
         return [updated, ...withoutOld];
       });
-      setStatusNotice(
-        `Promoted "${updated.title}" to v${updated.versionNumber} (${updated.chunkCount} chunks).`,
-      );
+      const successMsg = `Promoted "${updated.title}" to v${updated.versionNumber} (${updated.chunkCount} chunks).`;
+      setStatusNotice(successMsg);
+      toast.success(successMsg);
     } catch (err: unknown) {
-      setError(extractErrorMessage(err));
+      const message = extractErrorMessage(err);
+      setError(message);
+      toast.error(message);
     } finally {
       setUploadingVersionDocId(null);
     }
@@ -146,9 +157,12 @@ export function useDocumentsViewModel(isAuthenticated: boolean): DocumentsViewMo
       await apiClient.deleteDocument(documentId);
       setDocuments((prev) => prev.filter((doc) => doc.id !== documentId));
       setSelectedDocumentIds((prev) => prev.filter((id) => id !== documentId));
-      setStatusNotice('Document and all derived versions/chunks permanently deleted.');
+      setStatusNotice(UI_COPY.TOASTS.DOCUMENT_DELETED);
+      toast.success(UI_COPY.TOASTS.DOCUMENT_DELETED);
     } catch (err: unknown) {
-      setError(extractErrorMessage(err));
+      const message = extractErrorMessage(err);
+      setError(message);
+      toast.error(message);
     } finally {
       setDeletingDocId(null);
     }
