@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { toast } from 'sonner';
 import { UI_COPY } from '@/constants/uiConstants';
 import { ApiClientError, apiClient } from '@/services/apiClient';
 import type { UserDto } from '@/types/api';
@@ -68,9 +69,12 @@ export function useAuthViewModel(): AuthViewModel {
     try {
       const authenticated = await apiClient.login({ email, password });
       setUser(authenticated);
+      toast.success(UI_COPY.TOASTS.SIGNED_IN);
       return true;
     } catch (err: unknown) {
-      setError(getErrorMessage(err));
+      const message = getErrorMessage(err);
+      setError(message);
+      toast.error(message);
       return false;
     } finally {
       setIsSubmitting(false);
@@ -83,9 +87,12 @@ export function useAuthViewModel(): AuthViewModel {
     try {
       const created = await apiClient.register({ email, password });
       setUser(created);
+      toast.success(UI_COPY.TOASTS.ACCOUNT_CREATED);
       return true;
     } catch (err: unknown) {
-      setError(getErrorMessage(err));
+      const message = getErrorMessage(err);
+      setError(message);
+      toast.error(message);
       return false;
     } finally {
       setIsSubmitting(false);
@@ -96,6 +103,7 @@ export function useAuthViewModel(): AuthViewModel {
     setError(null);
     try {
       await apiClient.logout();
+      toast.info(UI_COPY.TOASTS.SIGNED_OUT);
     } finally {
       setUser(null);
     }
