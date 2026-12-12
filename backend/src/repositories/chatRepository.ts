@@ -1,3 +1,4 @@
+import { ABSTENTION_MESSAGE } from '../constants/rag';
 import { pool } from '../db/pool';
 import type { ChatMessageDto, ChatRole, CitationDto } from '../types/api';
 import type { AuditRow } from '../types/db';
@@ -14,6 +15,7 @@ export interface InsertChatMessageInput {
   role: ChatRole;
   content: string;
   citations: CitationDto[];
+  abstained?: boolean;
 }
 
 function toIsoTimestamp(value: Date | string): string {
@@ -32,9 +34,11 @@ function parseCitations(raw: CitationDto[] | string): CitationDto[] {
   }
 }
 
-function mapChatRowToDto(row: ChatMessageRow): ChatMessageDto {
+function mapChatRowToDto(row: ChatMessageRow, explicitAbstained?: boolean): ChatMessageDto {
   const citations = parseCitations(row.citations);
-  const abstained = row.role === 'assistant' && citations.length === 0;
+  const abstained =
+    explicitAbstained ??
+    (row.role === 'assistant' && citations.length === 0 && row.content === ABSTENTION_MESSAGE);
 
   return {
     id: row.id,
@@ -72,7 +76,7 @@ export async function listChatMessages(userId: string): Promise<ChatMessageDto[]
     [userId],
   );
 
-  return result.rows.map(mapChatRowToDto);
+  return result.rows.map((row) => mapChatRowToDto(row));
 }
 
 export async function insertChatMessage(
@@ -91,7 +95,7 @@ export async function insertChatMessage(
     throw new Error('Failed to persist chat message.');
   }
 
-  return mapChatRowToDto(row);
+  return mapChatRowToDto(row, input.abstained);
 }
 
 export async function clearChatMessages(userId: string): Promise<void> {

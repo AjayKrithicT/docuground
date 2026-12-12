@@ -2,14 +2,20 @@ import { GoogleGenAI, Type, type Schema } from '@google/genai';
 import { z } from 'zod';
 import { env } from '../config/env';
 import { ERROR_CODES } from '../constants/errors';
-import { LLM_BASE_BACKOFF_MS, LLM_MAX_RETRIES, LLM_TEMPERATURE } from '../constants/rag';
+import {
+  LLM_BASE_BACKOFF_MS,
+  LLM_MAX_RETRIES,
+  LLM_TEMPERATURE,
+  RAG_SYSTEM_INSTRUCTION,
+} from '../constants/rag';
 import { AppError } from '../errors/AppError';
-import type { GenerateGroundedAnswerParams, LLMProvider } from '../interfaces/llmProvider';
-import type { StructuredRagOutput } from '../types/chat';
+import type { LLMProvider } from '../interfaces/llmProvider';
+import type { RetrievedChunk, StructuredRagOutput } from '../types/chat';
+import { buildGroundedUserPrompt } from '../utils/promptSanitizer';
 import { extractHttpStatusCode, withRetry } from '../utils/retry';
 
 export const structuredRagOutputSchema = z.object({
-  answerable: z.boolean(),
+  mode: z.enum(['grounded_answer', 'conversational', 'abstain']),
   answer: z.string(),
   citations: z.array(
     z.object({
@@ -21,9 +27,12 @@ export const structuredRagOutputSchema = z.object({
 
 const RAG_RESPONSE_SCHEMA: Schema = {
   type: Type.OBJECT,
-  required: ['answerable', 'answer', 'citations'],
+  required: ['mode', 'answer', 'citations'],
   properties: {
-    answerable: { type: Type.BOOLEAN },
+    mode: {
+      type: Type.STRING,
+      enum: ['grounded_answer', 'conversational', 'abstain'],
+    },
     answer: { type: Type.STRING },
     citations: {
       type: Type.ARRAY,
@@ -76,7 +85,7 @@ export class GeminiLlmProvider implements LLMProvider {
 
   private async callModel(
     model: string,
-    params: GenerateGroundedAnswerParams,
+    userPrompt: string,
   ): Promise<StructuredRagOutput> {
     const ai = this.getClient();
 
@@ -84,9 +93,9 @@ export class GeminiLlmProvider implements LLMProvider {
       () =>
         ai.models.generateContent({
           model,
-          contents: params.userPrompt,
+          contents: userPrompt,
           config: {
-            systemInstruction: params.systemInstruction,
+            systemInstruction: RAG_SYSTEM_INSTRUCTION,
             temperature: LLM_TEMPERATURE,
             tools: undefined,
             responseMimeType: 'application/json',
@@ -113,16 +122,19 @@ export class GeminiLlmProvider implements LLMProvider {
     return validated.data;
   }
 
-  public async generateGroundedAnswer(
-    params: GenerateGroundedAnswerParams,
+  public async generateRagResponse(
+    question: string,
+    chunks: RetrievedChunk[],
   ): Promise<StructuredRagOutput> {
+    const userPrompt = buildGroundedUserPrompt(question, chunks);
+
     try {
-      return await this.callModel(this.primaryModel, params);
+      return await this.callModel(this.primaryModel, userPrompt);
     } catch (err: unknown) {
       if (!isRateLimitOrUnavailable(err) || this.fallbackModel === this.primaryModel) {
         throw err;
       }
-      return this.callModel(this.fallbackModel, params);
+      return this.callModel(this.fallbackModel, userPrompt);
     }
   }
 }

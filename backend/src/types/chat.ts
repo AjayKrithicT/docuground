@@ -27,8 +27,10 @@ export interface StructuredRagCitation {
   quote: string;
 }
 
+export type RagResponseMode = 'grounded_answer' | 'conversational' | 'abstain';
+
 export interface StructuredRagOutput {
-  answerable: boolean;
+  mode: RagResponseMode;
   answer: string;
   citations: StructuredRagCitation[];
 }

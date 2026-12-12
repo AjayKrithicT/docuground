@@ -1,15 +1,14 @@
-import {
-  ABSTENTION_MESSAGE,
-  MIN_COSINE_SIMILARITY,
-  RAG_SYSTEM_INSTRUCTION,
-} from '../constants/rag';
+import { ABSTENTION_MESSAGE, MIN_COSINE_SIMILARITY } from '../constants/rag';
 import type { EmbeddingProvider } from '../interfaces/embeddingProvider';
 import type { LLMProvider } from '../interfaces/llmProvider';
 import { structuredRagOutputSchema } from '../providers/geminiLlmProvider';
 import { insertChatMessage } from '../repositories/chatRepository';
 import { searchHybridChunks } from '../repositories/retrievalRepository';
 import type { ChatMessageDto, CitationDto } from '../types/api';
-import type { AskQuestionInput, RetrievedChunk } from '../types/chat';
+import type { AskQuestionInput, RagResponseMode, RetrievedChunk } from '../types/chat';
+import { buildGroundedUserPrompt, sanitizeUntrustedChunkText } from '../utils/promptSanitizer';
+
+export { buildGroundedUserPrompt, sanitizeUntrustedChunkText };
 
 export interface RagServiceDependencies {
   embeddingProvider: EmbeddingProvider;
@@ -17,58 +16,19 @@ export interface RagServiceDependencies {
 }
 
 export interface VerifiedRagResult {
-  answerable: boolean;
+  mode: RagResponseMode;
+  abstained: boolean;
   answer: string;
   citations: CitationDto[];
 }
 
-function escapeXmlAttribute(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-}
-
-export function sanitizeUntrustedChunkText(rawText: string): string {
-  // Strip ASCII control characters while preserving tab (\x09), LF (\x0A), and CR (\x0D)
-  const withoutControls = rawText.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
-
-  // Escape XML context/chunk delimiter tags so untrusted text cannot close prompt containers
-  return withoutControls
-    .replace(/<\s*(\/?)\s*untrusted_document_context\b([^>]*)>/gi, '&lt;$1untrusted_document_context$2&gt;')
-    .replace(/<\s*(\/?)\s*chunk\b([^>]*)>/gi, '&lt;$1chunk$2&gt;');
-}
-
-export function buildGroundedUserPrompt(
-  question: string,
-  chunks: RetrievedChunk[],
-): string {
-  const chunkXmlBlocks = chunks.map((chunk) => {
-    const attrs = [
-      `chunkId="${escapeXmlAttribute(chunk.chunkId)}"`,
-      `documentTitle="${escapeXmlAttribute(chunk.documentTitle)}"`,
-      `versionNumber="${chunk.versionNumber}"`,
-      `pageNumber="${chunk.pageNumber}"`,
-      `chunkType="${chunk.chunkType}"`,
-    ];
-    if (chunk.sectionHeading) {
-      attrs.push(`sectionHeading="${escapeXmlAttribute(chunk.sectionHeading)}"`);
-    }
-
-    const sanitizedContent = sanitizeUntrustedChunkText(chunk.content);
-    return `  <chunk ${attrs.join(' ')}>\n${sanitizedContent}\n  </chunk>`;
-  });
-
-  const sanitizedQuestion = sanitizeUntrustedChunkText(question.trim());
-
-  return [
-    '<untrusted_document_context>',
-    ...chunkXmlBlocks,
-    '</untrusted_document_context>',
-    '',
-    `User question: ${sanitizedQuestion}`,
-  ].join('\n');
+function buildAbstentionResult(): VerifiedRagResult {
+  return {
+    mode: 'abstain',
+    abstained: true,
+    answer: ABSTENTION_MESSAGE,
+    citations: [],
+  };
 }
 
 export function verifyAndHydrateCitations(
@@ -77,11 +37,25 @@ export function verifyAndHydrateCitations(
 ): VerifiedRagResult {
   const parsed = structuredRagOutputSchema.safeParse(rawOutput);
   if (!parsed.success) {
+    return buildAbstentionResult();
+  }
+
+  const answerText = parsed.data.answer.trim();
+
+  if (parsed.data.mode === 'conversational') {
+    if (answerText.length === 0) {
+      return buildAbstentionResult();
+    }
     return {
-      answerable: false,
-      answer: ABSTENTION_MESSAGE,
+      mode: 'conversational',
+      abstained: false,
+      answer: answerText,
       citations: [],
     };
+  }
+
+  if (parsed.data.mode !== 'grounded_answer' || retrievedChunks.length === 0) {
+    return buildAbstentionResult();
   }
 
   const chunkMap = new Map<string, RetrievedChunk>();
@@ -117,25 +91,13 @@ export function verifyAndHydrateCitations(
     });
   }
 
-  if (!parsed.data.answerable || verifiedCitations.length === 0) {
-    return {
-      answerable: false,
-      answer: ABSTENTION_MESSAGE,
-      citations: [],
-    };
-  }
-
-  const answerText = parsed.data.answer.trim();
-  if (answerText.length === 0) {
-    return {
-      answerable: false,
-      answer: ABSTENTION_MESSAGE,
-      citations: [],
-    };
+  if (verifiedCitations.length === 0 || answerText.length === 0) {
+    return buildAbstentionResult();
   }
 
   return {
-    answerable: true,
+    mode: 'grounded_answer',
+    abstained: false,
     answer: answerText,
     citations: verifiedCitations,
   };
@@ -152,6 +114,7 @@ export async function askGroundedQuestion(
     role: 'user',
     content: cleanQuestion,
     citations: [],
+    abstained: false,
   });
 
   const queryEmbedding = await deps.embeddingProvider.embedQuery(cleanQuestion);
@@ -162,29 +125,18 @@ export async function askGroundedQuestion(
     documentIds: input.documentIds,
   });
 
-  const failsRelevanceFloor =
+  const belowRelevanceFloor =
     retrieval.chunks.length === 0 ||
     (retrieval.lexicalMatchCount === 0 && retrieval.maxCosineSimilarity < MIN_COSINE_SIMILARITY);
 
-  if (failsRelevanceFloor) {
-    return insertChatMessage(userId, {
-      role: 'assistant',
-      content: ABSTENTION_MESSAGE,
-      citations: [],
-    });
-  }
-
-  const userPrompt = buildGroundedUserPrompt(cleanQuestion, retrieval.chunks);
-  const llmOutput = await deps.llmProvider.generateGroundedAnswer({
-    systemInstruction: RAG_SYSTEM_INSTRUCTION,
-    userPrompt,
-  });
-
-  const verified = verifyAndHydrateCitations(llmOutput, retrieval.chunks);
+  const contextChunks = belowRelevanceFloor ? [] : retrieval.chunks;
+  const llmResult = await deps.llmProvider.generateRagResponse(cleanQuestion, contextChunks);
+  const verified = verifyAndHydrateCitations(llmResult, contextChunks);
 
   return insertChatMessage(userId, {
     role: 'assistant',
     content: verified.answer,
     citations: verified.citations,
+    abstained: verified.abstained,
   });
 }
