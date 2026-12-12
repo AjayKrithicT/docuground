@@ -100,3 +100,29 @@ Express API (backend/src/app.ts)
 - **Self-Contained Workspaces Over Monorepo Linkages:** `frontend/` and `backend/` duplicate small DTO interfaces rather than sharing a local package so Vercel (`frontend/`) and Render (`backend/`) build independently with zero workspace symlink issues.
 - **Ephemeral Filesystem Compatibility:** Uploaded files are buffered to `UPLOAD_DIR` (`/tmp/docuground-uploads`) for parsing and deleted inside a `finally` block immediately after ingestion completes or fails, leaving no persistent disk state on stateless containers.
 - **Free-Tier Rate Limits & Cold Starts:** All `@google/genai` embedding and generation calls use bounded retries (`maxRetries: 3`) with exponential backoff and jitter on HTTP `429`/`503`, and chat synthesis automatically falls back from `gemini-3.8-flash` to `gemini-3.5-flash-lite` on rate-limit exhaustion.
+
+## AI Development Setup & Retrospective
+
+### Constitution, Rules, Skills & Milestone Checkpoints
+
+DocuGround was built using a spec-first, agent-assisted workflow anchored by repository-level guardrails:
+
+- **Engineering Constitution ([`GEMINI.md`](GEMINI.md)):** Defined the six non-negotiable system invariants (SQL-level multi-tenant isolation, coordinate-based PDF table reconstruction, atomic `v1 -> v2` cutover, cascading hard deletion, two-stage groundedness with abstention, and indirect prompt-injection containment) plus the canonical audit column standard (`created_by`, `created_at`, `modified_by`, `modified_at`, `is_active`).
+- **Scoped Guardrail Rules ([`.agents/rules/`](.agents/rules)):**
+  - `01-architecture-and-stack.md` — Self-contained `frontend/` and `backend/` builds, same-origin proxy rules, ephemeral `UPLOAD_DIR` cleanup, and Google AI Studio free-tier batching/retry limits.
+  - `02-tenant-and-ai-security.md` — Mandatory `userId` first parameter in repositories, active-version join invariants, XML delimiter escaping, and `rehype-sanitize` Markdown rendering.
+  - `03-typescript-and-code-standards.md` — `"strict": true`, `"noUncheckedIndexedAccess": true`, `"noImplicitReturns": true`, `< 500`-line source files, and Zod boundary validation.
+  - `04-git-and-checkpoints.md` — Branch-per-milestone workflow (`docs/00-architecture-specs` -> `feat/01-scaffold-db` -> `feat/02-auth-tenant-isolation` -> `feat/03-pdf-table-versioning` -> `feat/04-rag-grounding-security` -> `feat/05-frontend-workspace` -> `feat/06-ui-polish` -> `docs/07-deploy-readme`) with `2–3` atomic commits per branch, mandatory pre-commit `typecheck`/tests, and human review gates before merging into `main`.
+- **Verification Skills ([`.agents/skills/`](.agents/skills)):** `db-migration` and `rag-verification` encoded repeatable Postgres schema checks and the six end-to-end RAG security scenarios.
+
+### Concrete Technical Issues Caught & Resolved
+
+1. **`unpdf` ESM Resolution Conflict Between `tsc` and `tsx` (`feat/03-pdf-table-versioning`):**
+   - *Symptom:* `unpdf` v3.0.0 is published as ESM-only with a `package.json` `"exports"` map (`./dist/index.d.mts` and `./dist/index.mjs`) and no top-level `"main"`/`"types"` fields. Adding `"paths": { "unpdf": ["./node_modules/unpdf/dist/index.d.mts"] }` in `backend/tsconfig.json` satisfied `tsc` under `"moduleResolution": "node"`, but caused `tests/parser.test.ts` to fail at runtime under `tsx` with `TypeError: (0 , import_unpdf.definePDFJSModule) is not a function` because `tsx` resolves `tsconfig.json` `paths` at runtime and loaded the empty `.d.mts` declaration file.
+   - *Resolution:* Removed `"paths"` from [`backend/tsconfig.json`](backend/tsconfig.json) and added an ambient module declaration in [`backend/src/types/unpdf.d.ts`](backend/src/types/unpdf.d.ts), keeping strict compile-time typing while letting both `tsx` and compiled Node CommonJS resolve `unpdf` through Node's native `"exports"` map.
+2. **Isolating `tests/` Typechecking from Production `dist/` Layout & Parallel `UPLOAD_DIR` Races (`feat/02` & `feat/04`):**
+   - *Catch:* Including `tests/**/*.ts` in `backend/tsconfig.json` would shift compiled production output from `dist/server.js` to `dist/src/server.js` (breaking `backend/Dockerfile`), and running `node --test` suites concurrently against a shared `UPLOAD_DIR` caused a cross-suite temp-file count race in `tests/documents.test.ts`.
+   - *Resolution:* Added [`backend/tsconfig.typecheck.json`](backend/tsconfig.typecheck.json) (`"rootDir": "."`, `"noEmit": true`) so `npm run typecheck` checks both `src/` and `tests/` without altering `npm run build`, and added injectable `uploadDir` scoping via `AppDependencies` in [`backend/src/app.ts`](backend/src/app.ts) so integration suites isolate temporary uploads cleanly.
+3. **Post-Truncation L2 Normalization for `768`-Dimensional Vectors (`feat/03-pdf-table-versioning`):**
+   - *Catch:* Truncating `gemini-embedding-001` outputs via `outputDimensionality: 768` does not guarantee unit L2 norm, which skews `pgvector` cosine distance (`<=>`) and the `0.48` similarity floor.
+   - *Resolution:* Implemented `l2Normalize` (`v / (norm(v) + 1e-12)`) in [`backend/src/providers/geminiEmbeddingProvider.ts`](backend/src/providers/geminiEmbeddingProvider.ts) with unit tests in [`backend/tests/parser.test.ts`](backend/tests/parser.test.ts) verifying unit norm and zero-vector safety.
